@@ -1,0 +1,296 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>JD 简历匹配 RAG-Agent</title>
+  <link rel="icon" href="data:,">
+  <script>
+    if (window.location.protocol === "file:") {
+      window.location.href = "http://127.0.0.1:8000/ui/?from=file";
+    }
+  </script>
+  <link rel="stylesheet" href="/ui/styles.css?v=career-match-v2">
+</head>
+<body>
+  <header class="command-top">
+    <div class="brand-block">
+      <p class="eyebrow">AI Career Agent Demo</p>
+      <h1>JD/简历匹配分析系统</h1>
+      <div class="signal-strip" aria-label="技术栈">
+        <span>FastAPI</span>
+        <span>Pydantic</span>
+        <span>LangGraph</span>
+        <span>Chroma</span>
+        <span>RAG</span>
+      </div>
+    </div>
+
+    <div class="top-actions">
+      <label class="inline-field api-key-field">
+        <span>API Key</span>
+        <input id="apiKeyInput" type="password" autocomplete="off" placeholder="optional">
+      </label>
+      <a class="link-button" href="/docs" target="_blank" rel="noreferrer">Swagger</a>
+      <div class="status">
+        <span id="serviceStatus" class="status-dot"></span>
+        <span id="serviceText">checking</span>
+      </div>
+    </div>
+  </header>
+
+  <main class="demo-shell career-shell">
+    <section id="errorBox" class="error hidden" role="alert"></section>
+
+    <aside class="panel source-panel" aria-label="输入资料">
+      <div class="panel-title">
+        <div>
+          <p class="section-kicker">Sources</p>
+          <h2>上传 JD 和简历</h2>
+        </div>
+        <button id="refreshFilesButton" class="icon-button" type="button" title="刷新文件">↻</button>
+      </div>
+
+      <div class="source-card">
+        <div>
+          <p class="source-label">岗位 JD</p>
+          <strong id="jdSourceName">未上传</strong>
+        </div>
+        <div class="upload-box">
+          <input id="jdFileInput" type="file" accept=".txt,.md,.csv,.json,.pdf">
+          <button id="jdUploadButton" class="primary" type="button">上传 JD</button>
+        </div>
+      </div>
+
+      <div class="source-card">
+        <div>
+          <p class="source-label">我的简历</p>
+          <strong id="resumeSourceName">未上传</strong>
+        </div>
+        <div class="upload-box">
+          <input id="resumeFileInput" type="file" accept=".txt,.md,.csv,.json,.pdf">
+          <button id="resumeUploadButton" class="primary" type="button">上传简历</button>
+        </div>
+      </div>
+
+      <div class="source-card optional-source">
+        <div>
+          <p class="source-label">辅助资料</p>
+          <strong id="selectedFilename">未选择</strong>
+        </div>
+        <div class="upload-box">
+          <input id="fileInput" type="file" accept=".txt,.md,.csv,.json,.pdf">
+          <button id="uploadButton" class="secondary" type="button">上传资料</button>
+        </div>
+      </div>
+
+      <div class="file-list-wrap">
+        <p class="source-label">已上传文件</p>
+        <div id="fileList" class="file-list"></div>
+      </div>
+    </aside>
+
+    <section class="stage-column career-stage" aria-label="核心演示区">
+      <section class="panel stage-panel">
+        <div class="stage-tabs" role="tablist" aria-label="工作区切换">
+          <button class="tab-button active" type="button" data-workspace-tab="match">JD/简历匹配</button>
+          <button class="tab-button" type="button" data-workspace-tab="rag">辅助资料 RAG</button>
+        </div>
+
+        <section class="tab-pane active" data-workspace-pane="match" aria-label="JD 简历匹配">
+          <div class="panel-title compact-row">
+            <div>
+              <p class="section-kicker">Main Workflow</p>
+              <h2>岗位要求与简历能力对齐</h2>
+            </div>
+            <div class="button-row">
+              <button id="sampleButton" class="secondary" type="button">演示数据</button>
+              <button id="clearButton" class="secondary" type="button">清空</button>
+              <button id="runButton" class="primary" type="button">生成匹配报告</button>
+            </div>
+          </div>
+
+          <div class="input-grid career-input-grid">
+            <label class="text-field">
+              <span>岗位 JD</span>
+              <textarea id="jdText" spellcheck="false" placeholder="粘贴岗位 JD，或在左侧上传 JD 文件。"></textarea>
+            </label>
+            <label class="text-field">
+              <span>我的简历</span>
+              <textarea id="resumeText" spellcheck="false" placeholder="粘贴你的简历，或在左侧上传简历文件。"></textarea>
+            </label>
+          </div>
+
+          <div class="controls">
+            <label class="inline-field">
+              <span>计划周期</span>
+              <input id="weeksInput" type="number" min="1" max="12" value="4">
+            </label>
+          </div>
+        </section>
+
+        <section class="tab-pane" data-workspace-pane="rag" aria-label="RAG 链路">
+          <div class="panel-title compact-row">
+            <div>
+              <p class="section-kicker">Optional RAG</p>
+              <h2>学习资料检索问答</h2>
+            </div>
+            <div class="button-row">
+              <button id="previewButton" class="secondary" type="button">预览</button>
+              <button id="chunksButton" class="secondary" type="button">切分</button>
+              <button id="ingestButton" class="primary" type="button">入库</button>
+            </div>
+          </div>
+
+          <div class="metric-grid">
+            <div>
+              <span>文件大小</span>
+              <strong id="fileSizeValue">--</strong>
+            </div>
+            <div>
+              <span>chunk 数</span>
+              <strong id="chunkCountValue">--</strong>
+            </div>
+            <div>
+              <span>向量库</span>
+              <strong id="vectorStoreValue">--</strong>
+            </div>
+            <div>
+              <span>检索结果</span>
+              <strong id="ragSourceCountValue">--</strong>
+            </div>
+          </div>
+
+          <div class="rag-grid">
+            <label class="text-field preview-field">
+              <span>文件预览 / Top-K 片段</span>
+              <textarea id="documentPreview" spellcheck="false" readonly></textarea>
+            </label>
+
+            <div class="rag-workbench">
+              <label class="text-field">
+                <span>RAG 问题</span>
+                <textarea id="ragQuestion" spellcheck="false" placeholder="例如：这个资料里提到哪些 RAG 实现步骤？"></textarea>
+              </label>
+              <div class="button-row end">
+                <button id="vectorSearchButton" class="secondary" type="button">向量检索</button>
+                <button id="ragChatButton" class="primary" type="button">RAG 问答</button>
+              </div>
+              <div id="ragAnswer" class="answer-box">等待 RAG 问答结果</div>
+            </div>
+          </div>
+        </section>
+      </section>
+
+      <section class="panel agent-panel" aria-label="Agent 工作流">
+        <div class="panel-title compact-row">
+          <div>
+            <p class="section-kicker">LangGraph Agent</p>
+            <h2>一键编排完整匹配流程</h2>
+          </div>
+          <button id="agentButton" class="primary" type="button">运行 Agent</button>
+        </div>
+
+        <div class="agent-grid">
+          <label class="text-field">
+            <span>Agent 问题</span>
+            <textarea id="agentMessage" spellcheck="false" placeholder="例如：分析我和这个岗位的差距，并给出第一周任务。"></textarea>
+          </label>
+          <div class="agent-output">
+            <div id="agentReply" class="answer-box">等待 Agent 回复</div>
+            <div id="toolCalls" class="tool-list"></div>
+          </div>
+        </div>
+      </section>
+    </section>
+
+    <aside class="insight-column" aria-label="分析结果">
+      <section class="score-card">
+        <div class="score-main">
+          <span class="score-label">匹配度</span>
+          <strong id="scoreValue">--</strong>
+          <span id="levelValue" class="level">等待分析</span>
+        </div>
+        <div class="score-stats">
+          <div>
+            <span>已覆盖</span>
+            <strong id="matchedCount">--</strong>
+          </div>
+          <div>
+            <span>缺失</span>
+            <strong id="missingCount">--</strong>
+          </div>
+          <div>
+            <span>周计划</span>
+            <strong id="planCount">--</strong>
+          </div>
+        </div>
+      </section>
+
+      <section class="panel result-panel">
+        <div class="result-tabs" role="tablist" aria-label="结果切换">
+          <button class="result-tab active" type="button" data-result-tab="skills">技能</button>
+          <button class="result-tab" type="button" data-result-tab="plan">计划</button>
+          <button class="result-tab" type="button" data-result-tab="actions">动作</button>
+        </div>
+
+        <div class="result-scroll">
+          <section class="result-pane active" data-result-pane="skills">
+            <div class="mini-block">
+              <div class="mini-title">
+                <h2>缺失技能</h2>
+                <span id="gapCount">0</span>
+              </div>
+              <div id="missingSkills" class="chip-list"></div>
+            </div>
+
+            <div class="mini-block">
+              <div class="mini-title">
+                <h2>已覆盖技能</h2>
+                <span id="coveredCount">0</span>
+              </div>
+              <div id="matchedSkills" class="chip-list"></div>
+            </div>
+          </section>
+
+          <section class="result-pane" data-result-pane="plan">
+            <div class="mini-block">
+              <div class="mini-title">
+                <h2>优先补齐</h2>
+                <span id="priorityCount">0</span>
+              </div>
+              <div id="priorityGaps" class="stack"></div>
+            </div>
+
+            <div class="mini-block">
+              <div class="mini-title">
+                <h2>周计划</h2>
+                <span id="weekCount">0</span>
+              </div>
+              <div id="weeklyPlan" class="stack"></div>
+            </div>
+          </section>
+
+          <section class="result-pane" data-result-pane="actions">
+            <div class="mini-block">
+              <div class="mini-title">
+                <h2>项目动作</h2>
+              </div>
+              <ul id="projectActions" class="action-list"></ul>
+            </div>
+
+            <div class="mini-block">
+              <div class="mini-title">
+                <h2>简历动作</h2>
+              </div>
+              <ul id="resumeActions" class="action-list"></ul>
+            </div>
+          </section>
+        </div>
+      </section>
+    </aside>
+  </main>
+
+  <script src="/ui/app.js?v=career-match-v2"></script>
+</body>
+</html>
