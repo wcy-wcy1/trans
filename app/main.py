@@ -18,6 +18,11 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 try:
+    from dotenv import load_dotenv
+except ImportError:
+    load_dotenv = None
+
+try:
     import chromadb
 except ImportError:
     chromadb = None
@@ -34,6 +39,9 @@ except ImportError:
     START = None
     StateGraph = None
 
+
+if load_dotenv is not None:
+    load_dotenv()
 
 APP_NAME = "week1-fastapi-service"
 STATIC_DIR = Path(__file__).parent / "static"
@@ -53,12 +61,19 @@ TOY_EMBEDDING_DIMENSION = 16
 MAX_EMBEDDING_TEXT_PREVIEW_CHARS = 120
 DEFAULT_TOP_K = 3
 DEFAULT_EVAL_MIN_SCORE = 0.2
+QWEN_DEFAULT_BASE_URL = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+QWEN_DEFAULT_MODEL = "qwen2.5-7b-instruct"
 LLM_PROVIDER = os.getenv("LLM_PROVIDER", "stub").strip().lower()
 LLM_API_BASE_URL = os.getenv("LLM_API_BASE_URL", "").strip().rstrip("/")
 LLM_API_KEY = os.getenv("LLM_API_KEY", "").strip()
-LLM_MODEL = os.getenv("LLM_MODEL", "week1-rag-stub").strip()
+LLM_MODEL = os.getenv("LLM_MODEL", "").strip()
+if LLM_PROVIDER == "qwen":
+    LLM_API_BASE_URL = LLM_API_BASE_URL or QWEN_DEFAULT_BASE_URL
+    LLM_MODEL = LLM_MODEL or QWEN_DEFAULT_MODEL
+else:
+    LLM_MODEL = LLM_MODEL or "week1-rag-stub"
 LLM_TIMEOUT_SECONDS = int(os.getenv("LLM_TIMEOUT_SECONDS", "30"))
-ALLOWED_LLM_PROVIDERS = {"stub", "openai-compatible"}
+ALLOWED_LLM_PROVIDERS = {"stub", "openai-compatible", "qwen"}
 APP_API_KEY = os.getenv("APP_API_KEY", "").strip()
 PROTECTED_PATH_PREFIXES = (
     "/chat",
@@ -2353,13 +2368,13 @@ def generate_rag_answer(question: str, prompt: str, sources: list[SearchResult])
     if LLM_PROVIDER == "stub":
         return build_rag_stub_reply(question, sources), "week1-rag-stub", LLM_PROVIDER
 
-    if LLM_PROVIDER == "openai-compatible":
+    if LLM_PROVIDER in {"openai-compatible", "qwen"}:
         reply, model = call_openai_compatible_chat(prompt)
         return reply, model, LLM_PROVIDER
 
     raise HTTPException(
         status_code=500,
-        detail="LLM_PROVIDER must be 'stub' or 'openai-compatible'",
+        detail="LLM_PROVIDER must be 'stub', 'openai-compatible', or 'qwen'",
     )
 
 
@@ -2391,17 +2406,17 @@ def check_llm_config_ready() -> ReadyCheck:
             detail=f"unsupported LLM_PROVIDER={LLM_PROVIDER}",
         )
 
-    if LLM_PROVIDER == "openai-compatible" and (not LLM_API_BASE_URL or not LLM_API_KEY):
+    if LLM_PROVIDER in {"openai-compatible", "qwen"} and (not LLM_API_BASE_URL or not LLM_API_KEY):
         return ReadyCheck(
             name="llm_provider_config",
             passed=False,
-            detail="openai-compatible requires LLM_API_BASE_URL and LLM_API_KEY",
+            detail=f"{LLM_PROVIDER} requires LLM_API_BASE_URL and LLM_API_KEY",
         )
 
     return ReadyCheck(
         name="llm_provider_config",
         passed=True,
-        detail=f"LLM_PROVIDER={LLM_PROVIDER}",
+        detail=f"LLM_PROVIDER={LLM_PROVIDER}, model={LLM_MODEL}",
     )
 
 

@@ -287,14 +287,34 @@ weekly_plan      Agent 汇总出来的周计划
 
 大模型配置：
 
-默认不调用外部模型，`LLM_PROVIDER=stub` 会返回教学版回答。以后要接真实大模型，可以在启动服务前配置：
+默认不调用外部模型，`LLM_PROVIDER=stub` 会返回教学版回答。以后要接真实大模型，先复制一份本地配置文件：
 
 ```powershell
-$env:LLM_PROVIDER = "openai-compatible"
-$env:LLM_API_BASE_URL = "https://api.example.com/v1"
-$env:LLM_API_KEY = "替换成你的 API Key"
-$env:LLM_MODEL = "替换成你的模型名"
-uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
+Copy-Item .env.example .env
+```
+
+然后打开 `.env`，如果使用 Qwen / 通义千问，改成：
+
+```env
+LLM_PROVIDER=qwen
+LLM_API_BASE_URL=https://dashscope.aliyuncs.com/compatible-mode/v1
+LLM_API_KEY=替换成你的 API Key
+LLM_MODEL=qwen2.5-7b-instruct
+```
+
+如果你使用的是其他兼容 OpenAI Chat Completions 格式的平台，比如 OpenRouter、硅基流动等，使用：
+
+```env
+LLM_PROVIDER=openai-compatible
+LLM_API_BASE_URL=替换成平台提供的 base_url
+LLM_API_KEY=替换成你的 API Key
+LLM_MODEL=替换成平台提供的模型名
+```
+
+`.env` 已经被 `.gitignore` 排除，不会上传 GitHub。配置完成后重启服务：
+
+```powershell
+python -m uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
 ```
 
 文件上传：
