@@ -2138,6 +2138,99 @@ def search_uploaded_doc_agent_node(state: AgentWorkflowState) -> AgentWorkflowSt
     }
 
 
+def build_agent_llm_context(state: AgentWorkflowState, draft_reply: str) -> dict:
+    gap_plan = state.get("gap_plan")
+    jd_analysis = state.get("jd_analysis")
+    resume_analysis = state.get("resume_analysis")
+    rag_chat_response = state.get("rag_chat")
+
+    context: dict[str, object] = {
+        "user_message": state.get("message", ""),
+        "draft_reply": draft_reply,
+    }
+
+    if jd_analysis:
+        context["jd"] = {
+            "skill_count": jd_analysis.skill_count,
+            "keywords": jd_analysis.keywords[:12],
+            "summary": jd_analysis.summary,
+        }
+
+    if resume_analysis:
+        context["resume"] = {
+            "skill_count": resume_analysis.skill_count,
+            "keywords": resume_analysis.keywords[:12],
+            "project_count": len(resume_analysis.projects),
+            "summary": resume_analysis.summary,
+        }
+
+    if gap_plan:
+        context["match"] = {
+            "score": gap_plan.match_score,
+            "level": gap_plan.match_level,
+            "matched_skills": gap_plan.match.matched_skills[:12],
+            "missing_skills": gap_plan.match.missing_skills[:12],
+            "priority_gaps": [
+                {
+                    "category": gap.category,
+                    "priority": gap.priority,
+                    "missing_skills": gap.missing_skills[:6],
+                    "reason": gap.reason,
+                }
+                for gap in gap_plan.priority_gaps[:5]
+            ],
+            "weekly_plan": [
+                {
+                    "week": item.week,
+                    "focus": item.focus,
+                    "target_skills": item.target_skills[:6],
+                    "deliverables": item.deliverables[:4],
+                }
+                for item in gap_plan.weekly_plan[:12]
+            ],
+        }
+
+    if rag_chat_response:
+        context["rag"] = {
+            "filename": rag_chat_response.filename,
+            "source_count": len(rag_chat_response.sources),
+            "sources": [
+                {
+                    "rank": source.rank,
+                    "score": source.score,
+                    "relevance": source.relevance,
+                    "preview": source.text.replace("\n", " ")[:160],
+                }
+                for source in rag_chat_response.sources[:5]
+            ],
+        }
+
+    return context
+
+
+def generate_agent_llm_reply(state: AgentWorkflowState, draft_reply: str) -> str:
+    context = build_agent_llm_context(state, draft_reply)
+    prompt = (
+        "请基于下面的 Agent 结构化结果，生成一段中文最终回复。\n"
+        "要求：\n"
+        "1. 不要编造结构化结果里没有的经历、技能或分数。\n"
+        "2. 先说匹配结论，再说缺失技能，再说下一步学习计划。\n"
+        "3. 语气适合求职项目演示，简洁具体。\n\n"
+        f"结构化结果：\n{json.dumps(context, ensure_ascii=False, indent=2)}"
+    )
+    reply, _ = call_openai_compatible_messages(
+        [
+            {
+                "role": "system",
+                "content": "你是一个大模型应用项目的求职辅导助手，擅长解释 JD/简历匹配结果。",
+            },
+            {"role": "user", "content": prompt},
+        ],
+        temperature=0.3,
+    )
+    return reply
+
+
 def compose_agent_reply(state: AgentWorkflowState) -> str:
     gap_plan = state.get("gap_plan")
     jd_analysis = state.get("jd_analysis")
@@ -2183,6 +2276,9 @@ def compose_agent_reply(state: AgentWorkflowState) -> str:
             f"\n\n同时我检索了资料文件 {rag_chat_response.filename}，"
             f"命中 {len(rag_chat_response.sources)} 个片段，可作为补充依据。"
         )
+
+    if LLM_PROVIDER in {"openai-compatible", "qwen"}:
+        return generate_agent_llm_reply(state, reply)
 
     return reply
 
@@ -2318,7 +2414,7 @@ def build_rag_stub_reply(question: str, sources: list[SearchResult]) -> str:
     )
 
 
-def call_openai_compatible_chat(prompt: str) -> tuple[str, str]:
+def call_openai_compatible_messages(messages: list[dict[str, str]], temperature: float = 0.2) -> tuple[str, str]:
     if not LLM_API_BASE_URL:
         raise HTTPException(status_code=500, detail="LLM_API_BASE_URL is not configured")
     if not LLM_API_KEY:
@@ -2326,16 +2422,10 @@ def call_openai_compatible_chat(prompt: str) -> tuple[str, str]:
 
     payload = {
         "model": LLM_MODEL,
-        "messages": [
-            {
-                "role": "system",
-                "content": "你是一个严谨的 RAG 问答助手，只能根据给定资料回答。",
-            },
-            {"role": "user", "content": prompt},
-        ],
-        "temperature": 0.2,
+        "messages": messages,
+        "temperature": temperature,
     }
-    body = json.dumps(payload).encode("utf-8")
+    body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
     http_request = request.Request(
         url=f"{LLM_API_BASE_URL}/chat/completions",
         data=body,
@@ -2355,13 +2445,30 @@ def call_openai_compatible_chat(prompt: str) -> tuple[str, str]:
     except error.URLError as exc:
         raise HTTPException(status_code=502, detail=f"LLM API request failed: {exc.reason}") from exc
 
-    data = json.loads(response_body)
+    try:
+        data = json.loads(response_body)
+    except json.JSONDecodeError as exc:
+        raise HTTPException(status_code=502, detail="LLM API returned non-JSON response") from exc
+
     try:
         reply = data["choices"][0]["message"]["content"]
     except (KeyError, IndexError, TypeError) as exc:
         raise HTTPException(status_code=502, detail="LLM API returned an unexpected response") from exc
 
     return reply, LLM_MODEL
+
+
+def call_openai_compatible_chat(prompt: str) -> tuple[str, str]:
+    return call_openai_compatible_messages(
+        [
+            {
+                "role": "system",
+                "content": "你是一个严谨的 RAG 问答助手，只能根据给定资料回答。",
+            },
+            {"role": "user", "content": prompt},
+        ],
+        temperature=0.2,
+    )
 
 
 def generate_rag_answer(question: str, prompt: str, sources: list[SearchResult]) -> tuple[str, str, str]:
@@ -2692,14 +2799,29 @@ def chat(payload: ChatRequest) -> ChatResponse:
     if not normalized_message:
         raise HTTPException(status_code=400, detail="message cannot be blank")
 
+    model = "week1-fake-model"
+    reply = (
+        "这是后端 /chat 接口返回的模拟回复。"
+        "以后这里会替换成真正的大模型或 RAG-Agent。"
+        f"你刚才输入的是：{normalized_message}"
+    )
+
+    if LLM_PROVIDER in {"openai-compatible", "qwen"}:
+        reply, model = call_openai_compatible_messages(
+            [
+                {
+                    "role": "system",
+                    "content": "你是一个中文大模型应用学习助手，回答要清楚、具体、适合初学者。",
+                },
+                {"role": "user", "content": normalized_message},
+            ],
+            temperature=0.4,
+        )
+
     return ChatResponse(
-        reply=(
-            "这是后端 /chat 接口返回的模拟回复。"
-            "以后这里会替换成真正的大模型或 RAG-Agent。"
-            f"你刚才输入的是：{normalized_message}"
-        ),
+        reply=reply,
         session_id=session_id,
-        model="week1-fake-model",
+        model=model,
         message_length=len(normalized_message),
         created_at=datetime.now(timezone.utc).isoformat(),
     )

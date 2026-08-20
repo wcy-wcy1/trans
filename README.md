@@ -317,6 +317,8 @@ LLM_MODEL=替换成平台提供的模型名
 python -m uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
 ```
 
+配置真实大模型后，`/chat` 会直接调用模型，`/rag-chat` 会把检索片段拼成 prompt 后调用模型，`/agent/chat` 会先用本地规则函数完成 JD/简历分析和匹配计算，再调用模型生成最终总结。
+
 文件上传：
 
 ```powershell
