@@ -1438,19 +1438,14 @@ def llm_jd_prompt(text: str) -> str:
     )
 
 
-def build_llm_jd_analyze_response(
+def build_jd_analyze_response_from_llm_data(
+    data: dict,
     text: str,
     source_type: str,
     filename: str | None,
     max_keywords: int,
+    extractor: str,
 ) -> JDAnalyzeResponse | None:
-    data = call_llm_json(
-        prompt=llm_jd_prompt(text),
-        system_prompt="你是一个招聘 JD 结构化抽取助手，只返回合法 JSON。",
-    )
-    if not data:
-        return None
-
     skills = build_skill_matches_from_llm(data.get("skills"), text)
     if not skills:
         return None
@@ -1471,7 +1466,7 @@ def build_llm_jd_analyze_response(
     return JDAnalyzeResponse(
         source_type=source_type,
         filename=filename,
-        extractor="llm",
+        extractor=extractor,
         text_length=len(text),
         skill_count=len(skills),
         skills=skills,
@@ -1484,20 +1479,36 @@ def build_llm_jd_analyze_response(
     )
 
 
-def build_jd_analyze_response(payload: JDAnalyzeRequest) -> JDAnalyzeResponse:
-    text, source_type, filename = read_jd_source(payload)
-    if not text:
-        raise HTTPException(status_code=400, detail="JD text cannot be blank")
+def build_llm_jd_analyze_response(
+    text: str,
+    source_type: str,
+    filename: str | None,
+    max_keywords: int,
+) -> JDAnalyzeResponse | None:
+    data = call_llm_json(
+        prompt=llm_jd_prompt(text),
+        system_prompt="你是一个招聘 JD 结构化抽取助手，只返回合法 JSON。",
+    )
+    if not data:
+        return None
 
-    llm_response = build_llm_jd_analyze_response(
+    return build_jd_analyze_response_from_llm_data(
+        data=data,
         text=text,
         source_type=source_type,
         filename=filename,
-        max_keywords=payload.max_keywords,
+        max_keywords=max_keywords,
+        extractor="llm",
     )
-    if llm_response:
-        return llm_response
 
+
+def build_rule_jd_analyze_response(
+    text: str,
+    source_type: str,
+    filename: str | None,
+    max_keywords: int,
+    extractor: str,
+) -> JDAnalyzeResponse:
     skills = analyze_skills_from_text(text)
     skills_by_category = group_skills_by_category(skills)
     responsibilities = extract_jd_lines(
@@ -1508,20 +1519,59 @@ def build_jd_analyze_response(payload: JDAnalyzeRequest) -> JDAnalyzeResponse:
         text,
         markers=("要求", "熟悉", "掌握", "具备", "经验", "优先", "能力"),
     )
+    keywords = build_jd_keywords(skills, max_keywords)
+    summary = build_jd_summary(skills_by_category)
 
     return JDAnalyzeResponse(
         source_type=source_type,
         filename=filename,
-        extractor="rule_fallback" if llm_analysis_enabled() else "rule",
+        extractor=extractor,
         text_length=len(text),
         skill_count=len(skills),
         skills=skills,
         skills_by_category=skills_by_category,
         responsibilities=responsibilities,
         requirements=requirements,
-        keywords=build_jd_keywords(skills, payload.max_keywords),
-        summary=build_jd_summary(skills_by_category),
+        keywords=keywords[:max_keywords],
+        summary=summary[:300],
         created_at=datetime.now(timezone.utc).isoformat(),
+    )
+
+
+def build_jd_analyze_response_from_source(
+    text: str,
+    source_type: str,
+    filename: str | None,
+    max_keywords: int,
+) -> JDAnalyzeResponse:
+    llm_response = build_llm_jd_analyze_response(
+        text=text,
+        source_type=source_type,
+        filename=filename,
+        max_keywords=max_keywords,
+    )
+    if llm_response:
+        return llm_response
+
+    return build_rule_jd_analyze_response(
+        text=text,
+        source_type=source_type,
+        filename=filename,
+        max_keywords=max_keywords,
+        extractor="rule_fallback" if llm_analysis_enabled() else "rule",
+    )
+
+
+def build_jd_analyze_response(payload: JDAnalyzeRequest) -> JDAnalyzeResponse:
+    text, source_type, filename = read_jd_source(payload)
+    if not text:
+        raise HTTPException(status_code=400, detail="JD text cannot be blank")
+
+    return build_jd_analyze_response_from_source(
+        text=text,
+        source_type=source_type,
+        filename=filename,
+        max_keywords=payload.max_keywords,
     )
 
 
@@ -1700,19 +1750,14 @@ def build_resume_projects_from_llm(raw_projects: object, source_text: str) -> li
     return projects
 
 
-def build_llm_resume_analyze_response(
+def build_resume_analyze_response_from_llm_data(
+    data: dict,
     text: str,
     source_type: str,
     filename: str | None,
     max_keywords: int,
+    extractor: str,
 ) -> ResumeAnalyzeResponse | None:
-    data = call_llm_json(
-        prompt=llm_resume_prompt(text),
-        system_prompt="你是一个简历结构化抽取助手，只返回合法 JSON。",
-    )
-    if not data:
-        return None
-
     skills = build_skill_matches_from_llm(data.get("skills"), text)
     if not skills:
         return None
@@ -1727,7 +1772,7 @@ def build_llm_resume_analyze_response(
     return ResumeAnalyzeResponse(
         source_type=source_type,
         filename=filename,
-        extractor="llm",
+        extractor=extractor,
         text_length=len(text),
         skill_count=len(skills),
         skills=skills,
@@ -1740,20 +1785,36 @@ def build_llm_resume_analyze_response(
     )
 
 
-def build_resume_analyze_response(payload: ResumeAnalyzeRequest) -> ResumeAnalyzeResponse:
-    text, source_type, filename = read_resume_source(payload)
-    if not text:
-        raise HTTPException(status_code=400, detail="resume text cannot be blank")
+def build_llm_resume_analyze_response(
+    text: str,
+    source_type: str,
+    filename: str | None,
+    max_keywords: int,
+) -> ResumeAnalyzeResponse | None:
+    data = call_llm_json(
+        prompt=llm_resume_prompt(text),
+        system_prompt="你是一个简历结构化抽取助手，只返回合法 JSON。",
+    )
+    if not data:
+        return None
 
-    llm_response = build_llm_resume_analyze_response(
+    return build_resume_analyze_response_from_llm_data(
+        data=data,
         text=text,
         source_type=source_type,
         filename=filename,
-        max_keywords=payload.max_keywords,
+        max_keywords=max_keywords,
+        extractor="llm",
     )
-    if llm_response:
-        return llm_response
 
+
+def build_rule_resume_analyze_response(
+    text: str,
+    source_type: str,
+    filename: str | None,
+    max_keywords: int,
+    extractor: str,
+) -> ResumeAnalyzeResponse:
     skills = analyze_skills_from_text(text)
     skills_by_category = group_skills_by_category(skills)
     projects = extract_resume_projects(text)
@@ -1762,16 +1823,165 @@ def build_resume_analyze_response(payload: ResumeAnalyzeRequest) -> ResumeAnalyz
     return ResumeAnalyzeResponse(
         source_type=source_type,
         filename=filename,
-        extractor="rule_fallback" if llm_analysis_enabled() else "rule",
+        extractor=extractor,
         text_length=len(text),
         skill_count=len(skills),
         skills=skills,
         skills_by_category=skills_by_category,
         projects=projects,
         experiences=experiences,
-        keywords=build_jd_keywords(skills, payload.max_keywords),
+        keywords=build_jd_keywords(skills, max_keywords),
         summary=build_resume_summary(skills_by_category, projects),
         created_at=datetime.now(timezone.utc).isoformat(),
+    )
+
+
+def build_resume_analyze_response_from_source(
+    text: str,
+    source_type: str,
+    filename: str | None,
+    max_keywords: int,
+) -> ResumeAnalyzeResponse:
+    llm_response = build_llm_resume_analyze_response(
+        text=text,
+        source_type=source_type,
+        filename=filename,
+        max_keywords=max_keywords,
+    )
+    if llm_response:
+        return llm_response
+
+    return build_rule_resume_analyze_response(
+        text=text,
+        source_type=source_type,
+        filename=filename,
+        max_keywords=max_keywords,
+        extractor="rule_fallback" if llm_analysis_enabled() else "rule",
+    )
+
+
+def build_resume_analyze_response(payload: ResumeAnalyzeRequest) -> ResumeAnalyzeResponse:
+    text, source_type, filename = read_resume_source(payload)
+    if not text:
+        raise HTTPException(status_code=400, detail="resume text cannot be blank")
+
+    return build_resume_analyze_response_from_source(
+        text=text,
+        source_type=source_type,
+        filename=filename,
+        max_keywords=payload.max_keywords,
+    )
+
+
+def llm_combined_jd_resume_prompt(jd_text: str, resume_text: str) -> str:
+    schema = {
+        "jd": {
+            "skills": [{"name": "技能名", "category": "分类key", "evidence": "来自JD的原文证据"}],
+            "responsibilities": ["岗位职责"],
+            "requirements": ["任职要求"],
+            "keywords": ["关键词"],
+            "summary": "一句话总结岗位重点",
+        },
+        "resume": {
+            "skills": [{"name": "技能名", "category": "分类key", "evidence": "来自简历的原文证据"}],
+            "projects": [{"title": "项目名", "description": "项目描述", "matched_skills": ["技能名"]}],
+            "experiences": ["关键经历"],
+            "keywords": ["关键词"],
+            "summary": "一句话总结简历优势",
+        },
+    }
+    return (
+        "请同时分析岗位 JD 和候选人简历，抽取成严格 JSON，不要输出 Markdown。\n"
+        "必须只返回一个 JSON object，结构如下：\n"
+        f"{json.dumps(schema, ensure_ascii=False, indent=2)}\n\n"
+        "分类 key 只能优先使用这些：\n"
+        f"{json.dumps(skill_catalog_for_prompt(), ensure_ascii=False)}\n\n"
+        "要求：\n"
+        "1. JD 只抽取岗位要求，不要混入简历内容。\n"
+        "2. 简历只抽取候选人真实经历，不要编造没有证据的技能、年限或成果。\n"
+        "3. 技能 category 尽量归到给定分类 key。\n\n"
+        f"岗位 JD：\n{jd_text[:9000]}\n\n"
+        f"候选人简历：\n{resume_text[:9000]}"
+    )
+
+
+def build_llm_combined_analyze_responses(
+    jd_text: str,
+    jd_source_type: str,
+    jd_filename: str | None,
+    resume_text: str,
+    resume_source_type: str,
+    resume_filename: str | None,
+    max_keywords: int,
+) -> tuple[JDAnalyzeResponse, ResumeAnalyzeResponse] | None:
+    data = call_llm_json(
+        prompt=llm_combined_jd_resume_prompt(jd_text, resume_text),
+        system_prompt="你是一个 JD 和简历联合结构化抽取助手，只返回合法 JSON。",
+    )
+    if not data:
+        return None
+
+    jd_data = data.get("jd")
+    resume_data = data.get("resume")
+    if not isinstance(jd_data, dict) or not isinstance(resume_data, dict):
+        return None
+
+    jd_analysis = build_jd_analyze_response_from_llm_data(
+        data=jd_data,
+        text=jd_text,
+        source_type=jd_source_type,
+        filename=jd_filename,
+        max_keywords=max_keywords,
+        extractor="llm_combined",
+    )
+    resume_analysis = build_resume_analyze_response_from_llm_data(
+        data=resume_data,
+        text=resume_text,
+        source_type=resume_source_type,
+        filename=resume_filename,
+        max_keywords=max_keywords,
+        extractor="llm_combined",
+    )
+    if not jd_analysis or not resume_analysis:
+        return None
+
+    return jd_analysis, resume_analysis
+
+
+def build_combined_or_separate_analyses(
+    jd_text: str,
+    jd_source_type: str,
+    jd_filename: str | None,
+    resume_text: str,
+    resume_source_type: str,
+    resume_filename: str | None,
+    max_keywords: int,
+) -> tuple[JDAnalyzeResponse, ResumeAnalyzeResponse]:
+    combined = build_llm_combined_analyze_responses(
+        jd_text=jd_text,
+        jd_source_type=jd_source_type,
+        jd_filename=jd_filename,
+        resume_text=resume_text,
+        resume_source_type=resume_source_type,
+        resume_filename=resume_filename,
+        max_keywords=max_keywords,
+    )
+    if combined:
+        return combined
+
+    return (
+        build_jd_analyze_response_from_source(
+            text=jd_text,
+            source_type=jd_source_type,
+            filename=jd_filename,
+            max_keywords=max_keywords,
+        ),
+        build_resume_analyze_response_from_source(
+            text=resume_text,
+            source_type=resume_source_type,
+            filename=resume_filename,
+            max_keywords=max_keywords,
+        ),
     )
 
 
@@ -1868,19 +2078,33 @@ def build_match_response_from_analyses(
 
 
 def build_match_response(payload: MatchRequest) -> MatchResponse:
-    jd_analysis = build_jd_analyze_response(
+    jd_text, jd_source_type, jd_filename = read_jd_source(
         JDAnalyzeRequest(
             jd_text=payload.jd_text,
             filename=payload.jd_filename,
             max_keywords=payload.max_keywords,
         )
     )
-    resume_analysis = build_resume_analyze_response(
+    resume_text, resume_source_type, resume_filename = read_resume_source(
         ResumeAnalyzeRequest(
             resume_text=payload.resume_text,
             filename=payload.resume_filename,
             max_keywords=payload.max_keywords,
         )
+    )
+    if not jd_text:
+        raise HTTPException(status_code=400, detail="JD text cannot be blank")
+    if not resume_text:
+        raise HTTPException(status_code=400, detail="resume text cannot be blank")
+
+    jd_analysis, resume_analysis = build_combined_or_separate_analyses(
+        jd_text=jd_text,
+        jd_source_type=jd_source_type,
+        jd_filename=jd_filename,
+        resume_text=resume_text,
+        resume_source_type=resume_source_type,
+        resume_filename=resume_filename,
+        max_keywords=payload.max_keywords,
     )
 
     return build_match_response_from_analyses(jd_analysis, resume_analysis)
@@ -2408,8 +2632,7 @@ def build_gap_plan_response(payload: GapPlanRequest) -> GapPlanResponse:
 
 AGENT_WORKFLOW = [
     "prepare_input",
-    "analyze_jd",
-    "analyze_resume",
+    "analyze_jd_resume",
     "match_and_plan",
     "search_uploaded_doc",
     "compose_reply",
@@ -2520,6 +2743,66 @@ def analyze_resume_agent_node(state: AgentWorkflowState) -> AgentWorkflowState:
                 f"识别 {len(resume_analysis.projects)} 条项目线索。"
             ),
         ),
+    }
+
+
+def analyze_jd_resume_agent_node(state: AgentWorkflowState) -> AgentWorkflowState:
+    has_jd = has_text_or_filename(state.get("jd_text"), state.get("jd_filename"))
+    has_resume = has_text_or_filename(state.get("resume_text"), state.get("resume_filename"))
+
+    if has_jd and has_resume:
+        jd_text, jd_source_type, jd_filename = read_jd_source(
+            JDAnalyzeRequest(
+                jd_text=state.get("jd_text"),
+                filename=state.get("jd_filename"),
+                max_keywords=state.get("max_keywords", 20),
+            )
+        )
+        resume_text, resume_source_type, resume_filename = read_resume_source(
+            ResumeAnalyzeRequest(
+                resume_text=state.get("resume_text"),
+                filename=state.get("resume_filename"),
+                max_keywords=state.get("max_keywords", 20),
+            )
+        )
+        jd_analysis, resume_analysis = build_combined_or_separate_analyses(
+            jd_text=jd_text,
+            jd_source_type=jd_source_type,
+            jd_filename=jd_filename,
+            resume_text=resume_text,
+            resume_source_type=resume_source_type,
+            resume_filename=resume_filename,
+            max_keywords=state.get("max_keywords", 20),
+        )
+        return {
+            "jd_analysis": jd_analysis,
+            "resume_analysis": resume_analysis,
+            "tool_calls": add_agent_tool_call(
+                state,
+                name="jd_resume_analyze",
+                reason="同时提供了 JD 和简历，合并成一次模型抽取以减少调用次数。",
+                status="ok",
+                summary=(
+                    f"JD {jd_analysis.extractor} 命中 {jd_analysis.skill_count} 个技能；"
+                    f"简历 {resume_analysis.extractor} 命中 {resume_analysis.skill_count} 个技能。"
+                ),
+            ),
+        }
+
+    if has_jd:
+        return analyze_jd_agent_node(state)
+
+    if has_resume:
+        return analyze_resume_agent_node(state)
+
+    return {
+        "tool_calls": add_agent_tool_call(
+            state,
+            name="jd_resume_analyze",
+            reason="没有提供 JD 或简历。",
+            status="skipped",
+            summary="跳过 JD/简历联合分析。",
+        )
     }
 
 
@@ -2717,7 +3000,7 @@ def compose_agent_reply(state: AgentWorkflowState) -> str:
             else "暂未生成周计划。"
         )
         reply = (
-            "我已经用 LangGraph 跑完 Agent 工作流：JD 分析 -> 简历分析 -> "
+            "我已经用 LangGraph 跑完 Agent 工作流：JD/简历联合分析 -> "
             "匹配度计算 -> 学习计划生成。"
             f"当前匹配度是 {gap_plan.match_score}，"
             f"缺失技能有 {missing}。{first_week_text}"
@@ -2780,16 +3063,14 @@ def get_agent_graph():
 
     workflow = StateGraph(AgentWorkflowState)
     workflow.add_node("prepare_input", prepare_agent_input_node)
-    workflow.add_node("analyze_jd", analyze_jd_agent_node)
-    workflow.add_node("analyze_resume", analyze_resume_agent_node)
+    workflow.add_node("analyze_jd_resume", analyze_jd_resume_agent_node)
     workflow.add_node("match_and_plan", match_and_plan_agent_node)
     workflow.add_node("search_uploaded_doc", search_uploaded_doc_agent_node)
     workflow.add_node("compose_reply", compose_reply_agent_node)
 
     workflow.add_edge(START, "prepare_input")
-    workflow.add_edge("prepare_input", "analyze_jd")
-    workflow.add_edge("analyze_jd", "analyze_resume")
-    workflow.add_edge("analyze_resume", "match_and_plan")
+    workflow.add_edge("prepare_input", "analyze_jd_resume")
+    workflow.add_edge("analyze_jd_resume", "match_and_plan")
     workflow.add_edge("match_and_plan", "search_uploaded_doc")
     workflow.add_edge("search_uploaded_doc", "compose_reply")
     workflow.add_edge("compose_reply", END)

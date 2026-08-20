@@ -59,6 +59,7 @@ const levelLabels = {
 
 const extractorLabels = {
   llm: "LLM",
+  llm_combined: "联合LLM",
   rule: "规则",
   rule_fallback: "规则兜底",
 };
@@ -76,6 +77,7 @@ const categoryLabels = {
 const toolLabels = {
   jd_analyze: "JD分析",
   resume_analyze: "简历分析",
+  jd_resume_analyze: "JD+简历分析",
   gap_plan: "生成计划",
   rag_chat: "RAG检索",
   compose_reply: "汇总回复",

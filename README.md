@@ -317,7 +317,7 @@ LLM_MODEL=替换成平台提供的模型名
 python -m uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
 ```
 
-配置真实大模型后，`/chat` 会直接调用模型，`/rag-chat` 会把检索片段拼成 prompt 后调用模型，`/jd/analyze` 和 `/resume/analyze` 会优先用模型抽取结构化 JSON，失败时自动退回规则词典；`/agent/chat` 会复用这些抽取结果完成匹配计算、学习计划和最终总结。
+配置真实大模型后，`/chat` 会直接调用模型，`/rag-chat` 会把检索片段拼成 prompt 后调用模型，`/jd/analyze` 和 `/resume/analyze` 会优先用模型抽取结构化 JSON，失败时自动退回规则词典。`/match`、`/gap-plan` 和 `/agent/chat` 在同时拿到 JD 和简历时会优先使用一次“JD+简历联合抽取”，减少模型调用次数，再由代码完成匹配分计算和后续计划生成。
 
 如果使用 OpenRouter，可以参考：
 
