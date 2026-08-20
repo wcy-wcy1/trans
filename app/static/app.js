@@ -57,6 +57,12 @@ const levelLabels = {
   large_gap: "差距较大",
 };
 
+const extractorLabels = {
+  llm: "LLM",
+  rule: "规则",
+  rule_fallback: "规则兜底",
+};
+
 const categoryLabels = {
   backend_engineering: "后端工程",
   rag_knowledge_base: "RAG/知识库",
@@ -64,6 +70,7 @@ const categoryLabels = {
   prompt_model_api: "Prompt/模型 API",
   evaluation_observability: "评测/可观测性",
   business_landing: "业务落地",
+  llm_extracted: "大模型抽取技能",
 };
 
 const toolLabels = {
@@ -308,6 +315,9 @@ function renderGapResult(data) {
   const missing = data.match?.missing_skills || [];
   const weeklyPlan = data.weekly_plan || [];
   const priorityGaps = data.priority_gaps || [];
+  const jdExtractor = data.match?.jd_analysis?.extractor || "--";
+  const resumeExtractor = data.match?.resume_analysis?.extractor || "--";
+  const planExtractor = data.plan_extractor || "--";
 
   setText("#scoreValue", `${data.match_score ?? "--"}`);
   setText("#levelValue", levelLabels[data.match_level] || data.match_level || "已生成");
@@ -318,6 +328,9 @@ function renderGapResult(data) {
   setText("#coveredCount", matched.length);
   setText("#priorityCount", priorityGaps.length);
   setText("#weekCount", weeklyPlan.length);
+  setText("#jdExtractorValue", extractorLabels[jdExtractor] || jdExtractor);
+  setText("#resumeExtractorValue", extractorLabels[resumeExtractor] || resumeExtractor);
+  setText("#planSourceValue", extractorLabels[planExtractor] || planExtractor);
 
   renderChips("#missingSkills", missing, "missing");
   renderChips("#matchedSkills", matched, "matched");
@@ -761,6 +774,9 @@ function clearInputs() {
   setText("#coveredCount", "0");
   setText("#priorityCount", "0");
   setText("#weekCount", "0");
+  setText("#jdExtractorValue", "--");
+  setText("#resumeExtractorValue", "--");
+  setText("#planSourceValue", "--");
   renderChips("#missingSkills", [], "missing");
   renderChips("#matchedSkills", [], "matched");
   renderPriorityGaps([]);

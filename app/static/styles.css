@@ -625,6 +625,26 @@ input:focus {
   gap: 8px;
 }
 
+.extractor-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 800;
+}
+
+.extractor-row span {
+  padding: 4px 7px;
+  border: 1px solid rgba(45, 212, 191, 0.22);
+  border-radius: 7px;
+  background: rgba(5, 15, 24, 0.38);
+}
+
+.extractor-row strong {
+  color: var(--green);
+}
+
 .result-tabs {
   grid-template-columns: repeat(3, minmax(0, 1fr));
   margin-bottom: 12px;

@@ -424,6 +424,7 @@ class SkillMatch(BaseModel):
 class JDAnalyzeResponse(BaseModel):
     source_type: str
     filename: str | None
+    extractor: str = "rule"
     text_length: int
     skill_count: int
     skills: list[SkillMatch]
@@ -450,6 +451,7 @@ class ResumeProject(BaseModel):
 class ResumeAnalyzeResponse(BaseModel):
     source_type: str
     filename: str | None
+    extractor: str = "rule"
     text_length: int
     skill_count: int
     skills: list[SkillMatch]
@@ -517,6 +519,7 @@ class GapPlanResponse(BaseModel):
     match_score: float
     match_level: str
     missing_skill_count: int
+    plan_extractor: str = "rule"
     priority_gaps: list[SkillGapPlan]
     weekly_plan: list[WeeklyPlanItem]
     resume_actions: list[str]
@@ -1257,10 +1260,243 @@ def build_jd_summary(skills_by_category: dict[str, list[str]]) -> str:
     return "这份 JD 重点集中在：" + "、".join(top_categories) + "。"
 
 
+def llm_analysis_enabled() -> bool:
+    return (
+        LLM_PROVIDER in {"openai-compatible", "qwen"}
+        and bool(LLM_API_BASE_URL)
+        and bool(LLM_API_KEY)
+    )
+
+
+def skill_catalog_for_prompt() -> dict[str, list[str]]:
+    return {
+        category: list(skills.keys())
+        for category, skills in JD_SKILL_TAXONOMY.items()
+    }
+
+
+def parse_llm_json_object(reply: str) -> dict:
+    text = reply.strip()
+    fenced_match = re.search(r"```(?:json)?\s*(.*?)```", text, flags=re.IGNORECASE | re.DOTALL)
+    if fenced_match:
+        text = fenced_match.group(1).strip()
+
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError:
+        start = text.find("{")
+        end = text.rfind("}")
+        if start == -1 or end == -1 or end <= start:
+            raise
+        data = json.loads(text[start : end + 1])
+
+    if not isinstance(data, dict):
+        raise ValueError("LLM JSON response must be an object")
+
+    return data
+
+
+def call_llm_json(prompt: str, system_prompt: str) -> dict | None:
+    if not llm_analysis_enabled():
+        return None
+
+    try:
+        reply, _model = call_openai_compatible_messages(
+            [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": prompt},
+            ],
+            temperature=0.1,
+        )
+        return parse_llm_json_object(reply)
+    except (HTTPException, ValueError, json.JSONDecodeError):
+        return None
+
+
+def normalize_skill_category(category: str | None) -> str | None:
+    if not category:
+        return None
+
+    normalized = category.strip().lower().replace("-", "_").replace(" ", "_")
+    if normalized in JD_SKILL_TAXONOMY:
+        return normalized
+
+    aliases = {
+        "backend_engineering": ("后端", "后端工程", "工程化", "fastapi", "api"),
+        "rag_knowledge_base": ("rag", "知识库", "向量库", "检索", "embedding"),
+        "agent_workflow": ("agent", "智能体", "工作流", "langgraph", "tool"),
+        "prompt_model_api": ("prompt", "模型", "llm", "api调用", "大模型"),
+        "evaluation_observability": ("评测", "观测", "监控", "日志", "metrics"),
+        "business_landing": ("业务", "落地", "场景", "产品", "应用"),
+    }
+    for category_key, names in aliases.items():
+        if any(name in category.lower() for name in names):
+            return category_key
+
+    return None
+
+
+def canonicalize_skill_name(raw_name: str, raw_category: str | None = None) -> tuple[str, str]:
+    cleaned = re.sub(r"\s+", " ", raw_name.strip()).strip(" ,，。；;")
+    if not cleaned:
+        return "", normalize_skill_category(raw_category) or "llm_extracted"
+
+    lowered = cleaned.lower()
+    for category, skills in JD_SKILL_TAXONOMY.items():
+        for skill_name, aliases in skills.items():
+            if lowered == skill_name.lower() or lowered in {alias.lower() for alias in aliases}:
+                return skill_name, category
+
+    for category, skills in JD_SKILL_TAXONOMY.items():
+        for skill_name, aliases in skills.items():
+            if skill_name.lower() in lowered:
+                return skill_name, category
+            for alias in aliases:
+                if not contains_chinese(alias) and len(alias) >= 3 and alias.lower() in lowered:
+                    return skill_name, category
+
+    return cleaned[:80], normalize_skill_category(raw_category) or "llm_extracted"
+
+
+def build_skill_matches_from_llm(raw_skills: object, source_text: str) -> list[SkillMatch]:
+    if not isinstance(raw_skills, list):
+        return []
+
+    matches_by_name: dict[str, SkillMatch] = {}
+    for raw_item in raw_skills:
+        if isinstance(raw_item, str):
+            raw_name = raw_item
+            raw_category = None
+            evidence = raw_item
+        elif isinstance(raw_item, dict):
+            raw_name = str(raw_item.get("name") or raw_item.get("skill") or "").strip()
+            raw_category = str(raw_item.get("category") or "").strip()
+            evidence = str(raw_item.get("evidence") or raw_item.get("matched_term") or raw_name).strip()
+        else:
+            continue
+
+        name, category = canonicalize_skill_name(raw_name, raw_category)
+        if not name:
+            continue
+
+        matched_terms = [term for term in [evidence, raw_name] if term]
+        matched_terms = list(dict.fromkeys(matched_terms))[:5]
+        count = max(
+            1,
+            count_term_mentions(source_text, name),
+            max((count_term_mentions(source_text, term) for term in matched_terms), default=0),
+        )
+        existing = matches_by_name.get(name)
+        if existing:
+            existing.matched_terms = list(dict.fromkeys([*existing.matched_terms, *matched_terms]))[:5]
+            existing.count += count
+            continue
+
+        matches_by_name[name] = SkillMatch(
+            name=name,
+            category=category,
+            matched_terms=matched_terms,
+            count=count,
+        )
+
+    matches = list(matches_by_name.values())
+    matches.sort(key=lambda item: (item.count, item.name), reverse=True)
+    return matches
+
+
+def coerce_text_list(value: object, limit: int = 8, max_length: int = 220) -> list[str]:
+    if not isinstance(value, list):
+        return []
+
+    items = []
+    for item in value:
+        text = str(item).strip()
+        if not text:
+            continue
+        items.append(text[:max_length])
+        if len(items) >= limit:
+            break
+
+    return list(dict.fromkeys(items))
+
+
+def llm_jd_prompt(text: str) -> str:
+    return (
+        "请把下面的岗位 JD 抽取成严格 JSON，不要输出 Markdown。\n"
+        "JSON 字段：\n"
+        "{\n"
+        '  "skills": [{"name": "技能名", "category": "分类key", "evidence": "来自JD的原文证据"}],\n'
+        '  "responsibilities": ["岗位职责"],\n'
+        '  "requirements": ["任职要求"],\n'
+        '  "keywords": ["关键词"],\n'
+        '  "summary": "一句话总结岗位重点"\n'
+        "}\n\n"
+        "分类 key 只能优先使用这些：\n"
+        f"{json.dumps(skill_catalog_for_prompt(), ensure_ascii=False)}\n\n"
+        "如果技能不在清单里，也可以保留真实技能名，但 category 仍尽量归到最接近的分类 key。\n\n"
+        f"JD 原文：\n{text[:12000]}"
+    )
+
+
+def build_llm_jd_analyze_response(
+    text: str,
+    source_type: str,
+    filename: str | None,
+    max_keywords: int,
+) -> JDAnalyzeResponse | None:
+    data = call_llm_json(
+        prompt=llm_jd_prompt(text),
+        system_prompt="你是一个招聘 JD 结构化抽取助手，只返回合法 JSON。",
+    )
+    if not data:
+        return None
+
+    skills = build_skill_matches_from_llm(data.get("skills"), text)
+    if not skills:
+        return None
+
+    skills_by_category = group_skills_by_category(skills)
+    responsibilities = coerce_text_list(data.get("responsibilities")) or extract_jd_lines(
+        text,
+        markers=("负责", "职责", "工作内容", "开发", "设计", "建设", "落地", "优化"),
+    )
+    requirements = coerce_text_list(data.get("requirements")) or extract_jd_lines(
+        text,
+        markers=("要求", "熟悉", "掌握", "具备", "经验", "优先", "能力"),
+    )
+    keywords = coerce_text_list(data.get("keywords"), limit=max_keywords, max_length=60)
+    keywords = keywords or build_jd_keywords(skills, max_keywords)
+    summary = str(data.get("summary") or "").strip() or build_jd_summary(skills_by_category)
+
+    return JDAnalyzeResponse(
+        source_type=source_type,
+        filename=filename,
+        extractor="llm",
+        text_length=len(text),
+        skill_count=len(skills),
+        skills=skills,
+        skills_by_category=skills_by_category,
+        responsibilities=responsibilities,
+        requirements=requirements,
+        keywords=keywords[:max_keywords],
+        summary=summary[:300],
+        created_at=datetime.now(timezone.utc).isoformat(),
+    )
+
+
 def build_jd_analyze_response(payload: JDAnalyzeRequest) -> JDAnalyzeResponse:
     text, source_type, filename = read_jd_source(payload)
     if not text:
         raise HTTPException(status_code=400, detail="JD text cannot be blank")
+
+    llm_response = build_llm_jd_analyze_response(
+        text=text,
+        source_type=source_type,
+        filename=filename,
+        max_keywords=payload.max_keywords,
+    )
+    if llm_response:
+        return llm_response
 
     skills = analyze_skills_from_text(text)
     skills_by_category = group_skills_by_category(skills)
@@ -1276,6 +1512,7 @@ def build_jd_analyze_response(payload: JDAnalyzeRequest) -> JDAnalyzeResponse:
     return JDAnalyzeResponse(
         source_type=source_type,
         filename=filename,
+        extractor="rule_fallback" if llm_analysis_enabled() else "rule",
         text_length=len(text),
         skill_count=len(skills),
         skills=skills,
@@ -1402,10 +1639,120 @@ def build_resume_summary(
     return "这份简历重点体现了：" + "、".join(top_categories) + f"；{project_text}。"
 
 
+def llm_resume_prompt(text: str) -> str:
+    return (
+        "请把下面的简历抽取成严格 JSON，不要输出 Markdown。\n"
+        "JSON 字段：\n"
+        "{\n"
+        '  "skills": [{"name": "技能名", "category": "分类key", "evidence": "来自简历的原文证据"}],\n'
+        '  "projects": [{"title": "项目名", "description": "项目描述", "matched_skills": ["技能名"]}],\n'
+        '  "experiences": ["关键经历"],\n'
+        '  "keywords": ["关键词"],\n'
+        '  "summary": "一句话总结简历优势"\n'
+        "}\n\n"
+        "分类 key 只能优先使用这些：\n"
+        f"{json.dumps(skill_catalog_for_prompt(), ensure_ascii=False)}\n\n"
+        "要求：只抽取简历里能找到证据的内容，不要编造项目、技能、年限或成果。\n\n"
+        f"简历原文：\n{text[:12000]}"
+    )
+
+
+def build_resume_projects_from_llm(raw_projects: object, source_text: str) -> list[ResumeProject]:
+    if not isinstance(raw_projects, list):
+        return []
+
+    projects: list[ResumeProject] = []
+    for index, raw_project in enumerate(raw_projects):
+        if isinstance(raw_project, str):
+            title = build_project_title(raw_project, index)
+            description = raw_project
+            raw_matched_skills: object = []
+        elif isinstance(raw_project, dict):
+            title = str(raw_project.get("title") or "").strip() or f"Project {index + 1}"
+            description = str(raw_project.get("description") or raw_project.get("summary") or "").strip()
+            raw_matched_skills = raw_project.get("matched_skills") or raw_project.get("skills") or []
+        else:
+            continue
+
+        if not description:
+            continue
+
+        matched_skills = []
+        if isinstance(raw_matched_skills, list):
+            for raw_skill in raw_matched_skills:
+                skill_name, _category = canonicalize_skill_name(str(raw_skill), None)
+                if skill_name:
+                    matched_skills.append(skill_name)
+
+        if not matched_skills:
+            matched_skills = [skill.name for skill in analyze_skills_from_text(description)[:8]]
+
+        projects.append(
+            ResumeProject(
+                title=title[:80],
+                description=description[:260],
+                matched_skills=list(dict.fromkeys(matched_skills))[:8],
+            )
+        )
+        if len(projects) >= 8:
+            break
+
+    return projects
+
+
+def build_llm_resume_analyze_response(
+    text: str,
+    source_type: str,
+    filename: str | None,
+    max_keywords: int,
+) -> ResumeAnalyzeResponse | None:
+    data = call_llm_json(
+        prompt=llm_resume_prompt(text),
+        system_prompt="你是一个简历结构化抽取助手，只返回合法 JSON。",
+    )
+    if not data:
+        return None
+
+    skills = build_skill_matches_from_llm(data.get("skills"), text)
+    if not skills:
+        return None
+
+    skills_by_category = group_skills_by_category(skills)
+    projects = build_resume_projects_from_llm(data.get("projects"), text) or extract_resume_projects(text)
+    experiences = coerce_text_list(data.get("experiences")) or extract_resume_experiences(text)
+    keywords = coerce_text_list(data.get("keywords"), limit=max_keywords, max_length=60)
+    keywords = keywords or build_jd_keywords(skills, max_keywords)
+    summary = str(data.get("summary") or "").strip() or build_resume_summary(skills_by_category, projects)
+
+    return ResumeAnalyzeResponse(
+        source_type=source_type,
+        filename=filename,
+        extractor="llm",
+        text_length=len(text),
+        skill_count=len(skills),
+        skills=skills,
+        skills_by_category=skills_by_category,
+        projects=projects,
+        experiences=experiences,
+        keywords=keywords[:max_keywords],
+        summary=summary[:300],
+        created_at=datetime.now(timezone.utc).isoformat(),
+    )
+
+
 def build_resume_analyze_response(payload: ResumeAnalyzeRequest) -> ResumeAnalyzeResponse:
     text, source_type, filename = read_resume_source(payload)
     if not text:
         raise HTTPException(status_code=400, detail="resume text cannot be blank")
+
+    llm_response = build_llm_resume_analyze_response(
+        text=text,
+        source_type=source_type,
+        filename=filename,
+        max_keywords=payload.max_keywords,
+    )
+    if llm_response:
+        return llm_response
 
     skills = analyze_skills_from_text(text)
     skills_by_category = group_skills_by_category(skills)
@@ -1415,6 +1762,7 @@ def build_resume_analyze_response(payload: ResumeAnalyzeRequest) -> ResumeAnalyz
     return ResumeAnalyzeResponse(
         source_type=source_type,
         filename=filename,
+        extractor="rule_fallback" if llm_analysis_enabled() else "rule",
         text_length=len(text),
         skill_count=len(skills),
         skills=skills,
@@ -1485,22 +1833,10 @@ def build_match_recommendation(score: float, missing_skills: list[str]) -> str:
     return f"当前差距较明显，建议先围绕这些技能做项目练习：{top_missing}。"
 
 
-def build_match_response(payload: MatchRequest) -> MatchResponse:
-    jd_analysis = build_jd_analyze_response(
-        JDAnalyzeRequest(
-            jd_text=payload.jd_text,
-            filename=payload.jd_filename,
-            max_keywords=payload.max_keywords,
-        )
-    )
-    resume_analysis = build_resume_analyze_response(
-        ResumeAnalyzeRequest(
-            resume_text=payload.resume_text,
-            filename=payload.resume_filename,
-            max_keywords=payload.max_keywords,
-        )
-    )
-
+def build_match_response_from_analyses(
+    jd_analysis: JDAnalyzeResponse,
+    resume_analysis: ResumeAnalyzeResponse,
+) -> MatchResponse:
     required_skills = unique_skill_names(jd_analysis.skills)
     resume_skills = unique_skill_names(resume_analysis.skills)
     matched_skills = required_skills & resume_skills
@@ -1531,6 +1867,25 @@ def build_match_response(payload: MatchRequest) -> MatchResponse:
     )
 
 
+def build_match_response(payload: MatchRequest) -> MatchResponse:
+    jd_analysis = build_jd_analyze_response(
+        JDAnalyzeRequest(
+            jd_text=payload.jd_text,
+            filename=payload.jd_filename,
+            max_keywords=payload.max_keywords,
+        )
+    )
+    resume_analysis = build_resume_analyze_response(
+        ResumeAnalyzeRequest(
+            resume_text=payload.resume_text,
+            filename=payload.resume_filename,
+            max_keywords=payload.max_keywords,
+        )
+    )
+
+    return build_match_response_from_analyses(jd_analysis, resume_analysis)
+
+
 def category_display_name(category: str) -> str:
     names = {
         "backend_engineering": "后端工程",
@@ -1539,6 +1894,7 @@ def category_display_name(category: str) -> str:
         "prompt_model_api": "Prompt/模型 API",
         "evaluation_observability": "评测/可观测性",
         "business_landing": "业务落地",
+        "llm_extracted": "大模型抽取技能",
     }
     return names.get(category, category)
 
@@ -1918,6 +2274,125 @@ def build_project_actions(match_response: MatchResponse) -> list[str]:
     return actions
 
 
+def llm_gap_plan_prompt(
+    match_response: MatchResponse,
+    priority_gaps: list[SkillGapPlan],
+    weeks: int,
+) -> str:
+    context = {
+        "weeks": weeks,
+        "match_score": match_response.overall_score,
+        "match_level": match_response.level,
+        "matched_skills": match_response.matched_skills[:20],
+        "missing_skills": match_response.missing_skills[:20],
+        "priority_gaps": [
+            {
+                "category": category_display_name(gap.category),
+                "priority": gap.priority,
+                "missing_skills": gap.missing_skills,
+                "reason": gap.reason,
+            }
+            for gap in priority_gaps[:8]
+        ],
+        "jd_summary": match_response.jd_analysis.summary,
+        "resume_summary": match_response.resume_analysis.summary,
+    }
+    return (
+        "请根据 JD/简历匹配结果，生成严格 JSON，不要输出 Markdown。\n"
+        "JSON 字段：\n"
+        "{\n"
+        '  "weekly_plan": [{"week": 1, "focus": "主题", "target_skills": ["技能"], "tasks": ["任务"], "deliverables": ["交付物"]}],\n'
+        '  "resume_actions": ["简历优化建议"],\n'
+        '  "project_actions": ["项目补强建议"]\n'
+        "}\n\n"
+        "要求：\n"
+        "1. weekly_plan 必须正好等于指定周数。\n"
+        "2. 每周任务要能落到当前 FastAPI/RAG/Agent 项目里。\n"
+        "3. 不要编造用户没有的经历，只能建议补强。\n\n"
+        f"匹配上下文：\n{json.dumps(context, ensure_ascii=False, indent=2)}"
+    )
+
+
+def parse_llm_weekly_plan(raw_items: object, weeks: int) -> list[WeeklyPlanItem]:
+    if not isinstance(raw_items, list):
+        return []
+
+    plan: list[WeeklyPlanItem] = []
+    for index, raw_item in enumerate(raw_items[:weeks]):
+        if not isinstance(raw_item, dict):
+            continue
+
+        focus = str(raw_item.get("focus") or raw_item.get("title") or f"第 {index + 1} 周").strip()
+        target_skills = coerce_text_list(raw_item.get("target_skills") or raw_item.get("skills"), limit=8, max_length=60)
+        tasks = coerce_text_list(raw_item.get("tasks"), limit=6, max_length=180)
+        deliverables = coerce_text_list(raw_item.get("deliverables"), limit=5, max_length=120)
+        if not tasks or not deliverables:
+            continue
+
+        plan.append(
+            WeeklyPlanItem(
+                week=index + 1,
+                focus=focus[:80],
+                target_skills=target_skills,
+                tasks=tasks,
+                deliverables=deliverables,
+            )
+        )
+
+    return plan if len(plan) == weeks else []
+
+
+def build_llm_gap_plan_sections(
+    match_response: MatchResponse,
+    priority_gaps: list[SkillGapPlan],
+    weeks: int,
+) -> tuple[list[WeeklyPlanItem], list[str], list[str]] | None:
+    data = call_llm_json(
+        prompt=llm_gap_plan_prompt(match_response, priority_gaps, weeks),
+        system_prompt="你是一个大模型应用求职学习路线规划助手，只返回合法 JSON。",
+    )
+    if not data:
+        return None
+
+    weekly_plan = parse_llm_weekly_plan(data.get("weekly_plan"), weeks)
+    if not weekly_plan:
+        return None
+
+    resume_actions = coerce_text_list(data.get("resume_actions"), limit=6, max_length=180)
+    project_actions = coerce_text_list(data.get("project_actions"), limit=6, max_length=180)
+    return (
+        weekly_plan,
+        resume_actions or build_resume_actions(match_response),
+        project_actions or build_project_actions(match_response),
+    )
+
+
+def build_gap_plan_from_match(match_response: MatchResponse, weeks: int) -> GapPlanResponse:
+    priority_gaps = build_priority_gaps(match_response)
+    weekly_plan = build_weekly_plan(priority_gaps, weeks)
+    resume_actions = build_resume_actions(match_response)
+    project_actions = build_project_actions(match_response)
+    plan_extractor = "rule"
+
+    llm_sections = build_llm_gap_plan_sections(match_response, priority_gaps, weeks)
+    if llm_sections:
+        weekly_plan, resume_actions, project_actions = llm_sections
+        plan_extractor = "llm"
+
+    return GapPlanResponse(
+        match_score=match_response.overall_score,
+        match_level=match_response.level,
+        missing_skill_count=match_response.missing_skill_count,
+        plan_extractor=plan_extractor,
+        priority_gaps=priority_gaps,
+        weekly_plan=weekly_plan,
+        resume_actions=resume_actions,
+        project_actions=project_actions,
+        match=match_response,
+        created_at=datetime.now(timezone.utc).isoformat(),
+    )
+
+
 def build_gap_plan_response(payload: GapPlanRequest) -> GapPlanResponse:
     match_response = build_match_response(
         MatchRequest(
@@ -1928,19 +2403,7 @@ def build_gap_plan_response(payload: GapPlanRequest) -> GapPlanResponse:
             max_keywords=payload.max_keywords,
         )
     )
-    priority_gaps = build_priority_gaps(match_response)
-
-    return GapPlanResponse(
-        match_score=match_response.overall_score,
-        match_level=match_response.level,
-        missing_skill_count=match_response.missing_skill_count,
-        priority_gaps=priority_gaps,
-        weekly_plan=build_weekly_plan(priority_gaps, payload.weeks),
-        resume_actions=build_resume_actions(match_response),
-        project_actions=build_project_actions(match_response),
-        match=match_response,
-        created_at=datetime.now(timezone.utc).isoformat(),
-    )
+    return build_gap_plan_from_match(match_response, payload.weeks)
 
 
 AGENT_WORKFLOW = [
@@ -2075,16 +2538,23 @@ def match_and_plan_agent_node(state: AgentWorkflowState) -> AgentWorkflowState:
             )
         }
 
-    gap_plan = build_gap_plan_response(
-        GapPlanRequest(
-            jd_text=state.get("jd_text"),
-            jd_filename=state.get("jd_filename"),
-            resume_text=state.get("resume_text"),
-            resume_filename=state.get("resume_filename"),
-            max_keywords=state.get("max_keywords", 20),
-            weeks=state.get("weeks", 4),
+    jd_analysis = state.get("jd_analysis")
+    resume_analysis = state.get("resume_analysis")
+
+    if jd_analysis and resume_analysis:
+        match_response = build_match_response_from_analyses(jd_analysis, resume_analysis)
+        gap_plan = build_gap_plan_from_match(match_response, state.get("weeks", 4))
+    else:
+        gap_plan = build_gap_plan_response(
+            GapPlanRequest(
+                jd_text=state.get("jd_text"),
+                jd_filename=state.get("jd_filename"),
+                resume_text=state.get("resume_text"),
+                resume_filename=state.get("resume_filename"),
+                max_keywords=state.get("max_keywords", 20),
+                weeks=state.get("weeks", 4),
+            )
         )
-    )
     return {
         "match": gap_plan.match,
         "gap_plan": gap_plan,
